@@ -46,6 +46,22 @@ No business logic in Step 1.
 - Seed on startup (idempotent): 2 courses with rule v1 (75%, 40 marks), centre-hyd-1, officer-hyd-1, officer-hyd-2, officer-wgl-1, state-1.
 - Tests (vitest, real Postgres, `workflow_test` DB): bad CSV saves nothing; rule v2 vs frozen v1; concurrent approvals move forward once; same officer twice → 409; other district → 403.
 
+### Step 3 — certificate service (DONE) + verification service
+- Certificate (4002): certificates (certNo "SP-" + 10 random base32; UNIQUE per batch+candidate; partial UNIQUE (courseId, phone) WHERE valid; phone = person identity), corrections. Consumer of batch.approved: one small transaction per candidate, INSERT … ON CONFLICT DO NOTHING + certificate.issued only when really inserted. Cancel (state) → certificate.revoked. Corrections: holder asks with token = HMAC(certNo); state approves → old replaced + new valid + certificate.replaced {oldCertNo, newCertNo} + certificate.issued, one transaction. Download page with QR to the verify URL; wrong token → 403.
+- Verification (4004): see Part B in the Step 3 brief (read model, event_log, partners, cache, partner bulk API, signed webhooks, rebuild).
+
+## Conventions decided in Step 3
+
+- Event name is `certificate.revoked` (not cancelled); the certificate status is `cancelled`.
+- Certificates have an `edition` (1 = from the batch, +1 per name correction); the unique key is (batchId, candidateId, edition), because a correction creates a new certificate for the same candidate and batch.
+- When replacing, the old certificate is set to `replaced` BEFORE inserting the new valid one (the partial unique index allows only one valid row per course + phone).
+- `certificate.issued` carries `downloadUrl` (with the holder's token) so the notification service never needs the link secret.
+- The batch.approved handler deliberately ignores the consumer's `tx` and uses one transaction per candidate; the eventId is only marked processed after all candidates are done.
+- `processEvent()` (shared) is the single place that applies "exactly once"; tests call it directly to deliver/redeliver events. Handlers may return an after-commit function (e.g. clear a cache only after the data is saved).
+- `startConsumer()` never blocks startup: it creates the consumer group inside its retry loop.
+- JWT checking lives in `packages/shared/src/auth.ts` (`createAuth(secret)`); every service uses the same JWT_SECRET (compose anchor `*jwt-secret`).
+- Test DBs are re-created with `recreateDatabase()` from `@skillpass/shared/testing`.
+
 ## Conventions decided in Step 2
 
 - Batches and approvals have a `round` (+1 on every submit). The approvals unique key is (batchId, round, officerId, level), so after a return the same officers can approve again, and old approvals do not count.

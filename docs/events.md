@@ -25,9 +25,9 @@ and ACKs only after success. The TypeScript source of truth is `packages/shared/
 | `batch.returned` | workflow | none yet (audit trail) | batchId |
 | `batch.rejected` | workflow | none yet (audit trail) | batchId |
 | `batch.approved` | workflow | certificate | batchId |
-| `certificate.issued` | certificate (planned) | notification, verification | certificateId |
-| `certificate.cancelled` | certificate (planned) | verification | certificateId |
-| `certificate.replaced` | certificate (planned) | verification | certificateId |
+| `certificate.issued` | certificate | verification (notification: Step 4) | certificateId |
+| `certificate.revoked` | certificate | verification | certificateId |
+| `certificate.replaced` | certificate | verification | certificateId of the OLD certificate |
 
 ## Payloads (`data`)
 
@@ -60,20 +60,26 @@ Final state approval. Contains everything the certificate service needs, so it n
   "qualifiedCandidates": [ { "candidateId": "uuid", "name": "Asha Rani", "phone": "9876543210" } ] }
 ```
 
-### certificate.issued (planned, Step 3)
+### certificate.issued
+A certificate now exists and is valid: once per qualified candidate (only when the row was really inserted),
+and again for the new copy after an approved name correction.
+`phone` and `downloadUrl` are for the notification service only. The verification service never stores them.
 ```json
-{ "certificateId": "uuid", "certNo": "…", "candidateId": "uuid", "candidateName": "Asha Rani", "phone": "9876543210",
-  "courseId": "uuid", "courseName": "Welding Technician", "batchId": "uuid", "issuedAt": "ISO date" }
+{ "certificateId": "uuid", "certNo": "SP-7KQ2M6XA4B", "holderName": "Asha Rani", "phone": "9876543210",
+  "candidateId": "uuid", "courseId": "uuid", "courseName": "Welding Technician", "batchId": "uuid",
+  "issuedAt": "ISO date",
+  "downloadUrl": "http://localhost:4002/certificates/SP-7KQ2M6XA4B/download?token=…" }
 ```
 
-### certificate.cancelled (planned)
+### certificate.revoked
+A state user cancelled the certificate. Final: it never becomes valid again.
 ```json
-{ "certificateId": "uuid", "certNo": "…", "reason": "…", "cancelledAt": "ISO date" }
+{ "certificateId": "uuid", "certNo": "SP-7KQ2M6XA4B", "reason": "Fraud found", "revokedAt": "ISO date" }
 ```
 
-### certificate.replaced (planned)
-The old certificate is replaced (e.g. name correction). The new one gets its own `certificate.issued`.
+### certificate.replaced
+An approved name correction replaced the old certificate. Final for the old one.
+The new certificate is announced by its own `certificate.issued` in the same transaction.
 ```json
-{ "certificateId": "uuid", "certNo": "…", "replacedByCertificateId": "uuid", "replacedByCertNo": "…",
-  "reason": "…", "replacedAt": "ISO date" }
+{ "oldCertNo": "SP-7KQ2M6XA4B", "newCertNo": "SP-Q4ZJ2N7WBE", "reason": "Surname missing", "replacedAt": "ISO date" }
 ```

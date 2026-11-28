@@ -1,26 +1,36 @@
-// Entry point of the certificate service: turns batch.approved into exactly one certificate per qualified candidate; cancel and replace.
-// Step 1 skeleton: shared middleware + GET /health. Routes are added in later steps.
-import express from 'express';
-import { errorHandler, notFoundHandler, traceMiddleware } from '@skillpass/shared';
+// Entry point of the certificate service: issues certificates from batch.approved, cancel, name corrections.
+// Startup order: migrate the database, start the outbox relay and the event consumer, then accept HTTP requests.
+import { hostname } from 'node:os';
+import { Redis } from 'ioredis';
+import { startConsumer, startOutboxRelay } from '@skillpass/shared';
+import { createApp } from './app';
+import { config } from './config';
+import { db } from './db/client';
+import { runMigrations } from './db/migrate';
 import { logger } from './logger';
+import { handleBatchApproved } from './services/issuance';
 
-const PORT = Number(process.env.PORT ?? 4002);
+await runMigrations();
 
-const app = express();
-app.use(traceMiddleware(logger)); // first, so even body-parsing errors get a traceId
-app.use(express.json());
+const redis = new Redis(config.REDIS_URL);
+redis.on('error', (err) => logger.error({ err }, 'redis connection error'));
 
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'certificate' });
+// Publishes certificate.* events from our outbox table (rows are kept, never deleted).
+startOutboxRelay({ db, redis, logger });
+// Reads batch.approved from the stream as consumer group "certificate".
+startConsumer({
+  redis,
+  db,
+  group: 'certificate',
+  consumer: hostname(),
+  logger,
+  handlers: { 'batch.approved': handleBatchApproved },
 });
 
-app.use(notFoundHandler);
-app.use(errorHandler(logger));
-
-app.listen(PORT, (err) => {
+createApp().listen(config.PORT, (err) => {
   if (err) {
     logger.fatal({ err }, 'could not start HTTP server');
     process.exit(1);
   }
-  logger.info({ port: PORT }, 'certificate service listening');
+  logger.info({ port: config.PORT }, 'certificate service listening');
 });

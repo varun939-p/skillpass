@@ -2,6 +2,11 @@
 # Postgres and Redis start first; the services wait until both report healthy.
 # Dev-only credentials (skillpass/skillpass). Reset all data with `docker compose down -v`.
 
+# Demo secrets, written once and reused with YAML anchors (&name / *name) so the copies can never differ.
+# Dev values only: set real secrets outside local development.
+x-demo-secrets:
+  jwt-secret: &jwt-secret dev-only-secret-change-me-please # signs demo-login tokens (workflow + certificate)
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -41,7 +46,7 @@ services:
       DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/workflow
       REDIS_URL: redis://redis:6379
       LOG_LEVEL: info
-      JWT_SECRET: dev-only-secret-change-me-please # dev value; set a real secret outside local dev
+      JWT_SECRET: *jwt-secret
       REQUIRED_DISTRICT_APPROVALS: 2 # different district officers needed before state review
     ports:
       - "4001:4001"
@@ -57,6 +62,10 @@ services:
       DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/certificate
       REDIS_URL: redis://redis:6379
       LOG_LEVEL: info
+      JWT_SECRET: *jwt-secret # same secret as workflow, so workflow's tokens work here
+      CERT_LINK_SECRET: dev-only-link-secret-change-me # signs the token in each holder's personal link
+      PUBLIC_CERTIFICATE_URL: http://localhost:4002 # download links are opened from the host browser
+      PUBLIC_VERIFY_URL: http://localhost:4004 # the QR code points here
     ports:
       - "4002:4002"
     depends_on:

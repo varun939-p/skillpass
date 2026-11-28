@@ -61,30 +61,29 @@ export interface BatchApprovedData {
 export interface CertificateIssuedData {
   certificateId: string;
   certNo: string;
+  holderName: string;
+  phone: string; // for the notification service only; verification never stores it
   candidateId: string;
-  candidateName: string;
-  phone: string;
   courseId: string;
   courseName: string;
   batchId: string;
   issuedAt: string;
+  downloadUrl: string; // the holder's personal link (contains their token); verification never stores it
 }
 
-/** Certificate → verification: a certificate is no longer valid. */
-export interface CertificateCancelledData {
+/** Certificate → verification: a state user cancelled a certificate. Final: it never becomes valid again. */
+export interface CertificateRevokedData {
   certificateId: string;
   certNo: string;
   reason: string;
-  cancelledAt: string;
+  revokedAt: string;
 }
 
-/** Certificate → verification: an old certificate was replaced (e.g. name correction).
+/** Certificate → verification: an old certificate was replaced (name correction). Final for the old one.
  *  The new certificate is announced with its own certificate.issued event. */
 export interface CertificateReplacedData {
-  certificateId: string;
-  certNo: string;
-  replacedByCertificateId: string;
-  replacedByCertNo: string;
+  oldCertNo: string;
+  newCertNo: string;
   reason: string;
   replacedAt: string;
 }
@@ -97,7 +96,7 @@ export interface EventDataMap {
   'batch.rejected': BatchDecisionData;
   'batch.approved': BatchApprovedData;
   'certificate.issued': CertificateIssuedData;
-  'certificate.cancelled': CertificateCancelledData;
+  'certificate.revoked': CertificateRevokedData;
   'certificate.replaced': CertificateReplacedData;
 }
 
