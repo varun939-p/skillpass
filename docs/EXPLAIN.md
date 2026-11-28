@@ -7,7 +7,6 @@ One line per item, in plain words. Update this file whenever you add, move or de
 - `README.md` — requirements and decisions, architecture, technical choices, coverage of the required moments, AI usage, known limitations.
 - `SETUP.md` — how to run it, demo users and keys, tests, a copy-paste curl demo, failure experiments.
 - `DEPLOYMENT.md` — the plan for production load (hosting, scaling, failure handling, monitoring, cost estimate).
-- `CLAUDE.md` — the full project plan, coding rules and decisions; read this first.
 - `package.json` — makes the repo an npm workspace (shared package + 5 services) and holds the dev tools (TypeScript, tsx, drizzle-kit, vitest, type definitions).
 - `package-lock.json` — exact versions of every installed package, so Docker installs the same ones.
 - `tsconfig.base.json` — TypeScript settings every workspace inherits (strict, ESM, type-check only).
