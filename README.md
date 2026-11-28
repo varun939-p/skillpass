@@ -139,9 +139,7 @@ All run against the real Postgres in Docker.
 
 ### The "moments that must work"
 
-The build instructions I received referred to moments 1, 2, 3, 4, 5, 8, 9 and 11 by number. **Moments 6, 7 and
-10 were never named in them, so I cannot map them reliably.** Please check the rows below against the original
-brief. The other behaviours that were built are listed after the table.
+"Partly" means the behaviour exists but part of it was only checked by hand in Docker, not by an automated test.
 
 | # | Moment | Status | Proof |
 |---|---|---|---|
@@ -150,11 +148,11 @@ brief. The other behaviours that were built are listed after the table.
 | 3 | Two officers approve at the same moment → moves forward once | Built | workflow.test.ts "Moment 3" (also run with the lock removed: the test fails) |
 | 4 | WhatsApp failing 50% + timeouts → exactly one message per certificate | Built | notification.test.ts "Moment 4" (75 certificates) |
 | 5 | Crash after 30 of 75 certificates → redelivery gives exactly 75 | Built | certificate.test.ts "Moment 5" |
-| 6 | (not named in my instructions) | ? | — |
-| 7 | (not named in my instructions) | ? | — |
+| 6 | Approvals service down for ten minutes: verification (page and API) keeps answering correctly; nothing approved just before the outage is lost | **Partly** | Verification reads only its own database: with workflow, certificate, notification and mock-providers stopped, `/verify` and `/partner/verify` answered correctly. That was **checked by hand in Docker, for under a minute, not ten**. Not losing approvals: `batch.approved` is written to the outbox in the approval's own transaction (workflow.test.ts "Moment 3" asserts exactly one); redelivery after a crash is covered by certificate.test.ts "Moment 5"; events waiting in Redis for a stopped consumer was checked by hand in Docker (notification stopped, batch approved, restarted, all delivered). |
+| 7 | State cancels a fake certificate: an employer checking a minute later is told it is no longer valid; every partner portal that checked it is notified, even if offline for an hour | **Partly** | Cancel emits `certificate.revoked`: certificate.test.ts "a state user can cancel…". Verify says cancelled, and the cached "valid" answer is dropped after commit: verification.test.ts "issued then revoked…" and "answers are cached for 60s…". Partner offline for an hour gets the signed webhook exactly once: verification.test.ts "partner webhooks" (clock moved forward, one partner). The chain across services (cancel → Redis → verification → webhook) was **checked by hand in Docker**: cancelled after 0.66s, webhook received by the partner that checked it. |
 | 8 | Name correction → old `replaced` pointing to new, both events | Built | certificate.test.ts "Moment 8" |
 | 9 | Officer on leave: hand-over and deadline escalation | **Not built** | — |
-| 10 | (not named in my instructions) | ? | — |
+| 10 | A portal sends 1,000 numbers in one request and gets an answer for each; a portal over its limit is slowed down and cannot slow the system for anyone else | **Partly** | 1,000 numbers → 1,000 answers in order, with not_found included, from one SQL query: verification.test.ts "1000 numbers in one request…". Over the limit → 429 with `Retry-After`, and a refused request does not use up the quota: verification.test.ts "bad key → 401, … over the per-minute limit → 429". Each key has its own counter, and refusal happens before the database query (`routes/partner.ts`). **Not proven: no load test shows other portals are unaffected.** The limit also fails open while Redis is down. |
 | 11 | Wipe the read model, rebuild from event_log → identical answers | Built | verification.test.ts "Moment 11" |
 
 Other behaviours built and tested: verification answers while Redis is down (verification.test.ts);
