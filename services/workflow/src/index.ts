@@ -1,26 +1,26 @@
 // Entry point of the workflow service: courses, versioned qualifying rules, batches, candidates and approvals.
-// Step 1 skeleton: shared middleware + GET /health. Routes are added in later steps.
-import express from 'express';
-import { errorHandler, notFoundHandler, traceMiddleware } from '@skillpass/shared';
+// Startup order: migrate the database, seed demo data, start the outbox relay, then accept HTTP requests.
+import { Redis } from 'ioredis';
+import { startOutboxRelay } from '@skillpass/shared';
+import { createApp } from './app';
+import { config } from './config';
+import { db } from './db/client';
+import { runMigrations } from './db/migrate';
+import { seedDemoData } from './db/seed';
 import { logger } from './logger';
 
-const PORT = Number(process.env.PORT ?? 4001);
+await runMigrations();
+await seedDemoData();
 
-const app = express();
-app.use(traceMiddleware(logger)); // first, so even body-parsing errors get a traceId
-app.use(express.json());
+// The relay copies events from the outbox table to the Redis Stream (rows are kept, never deleted).
+const redis = new Redis(config.REDIS_URL);
+redis.on('error', (err) => logger.error({ err }, 'redis connection error'));
+startOutboxRelay({ db, redis, logger });
 
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'workflow' });
-});
-
-app.use(notFoundHandler);
-app.use(errorHandler(logger));
-
-app.listen(PORT, (err) => {
+createApp().listen(config.PORT, (err) => {
   if (err) {
     logger.fatal({ err }, 'could not start HTTP server');
     process.exit(1);
   }
-  logger.info({ port: PORT }, 'workflow service listening');
+  logger.info({ port: config.PORT }, 'workflow service listening');
 });

@@ -38,6 +38,24 @@ Simple, readable code the author can explain line by line. Depth over breadth. N
 
 No business logic in Step 1.
 
+### Step 2 — workflow service (DONE)
+- Data (Drizzle + real migration): users (seeded; role centre | district_officer | state), courses, rule_versions (UNIQUE(courseId, version), never updated: a change inserts n+1), batches (draft | submitted | district_approved | approved | rejected | returned; ruleVersionId frozen at submit), candidates (qualified + reason, override by/why), approvals (UNIQUE per batch/officer/level). Outbox rows are kept after publishing.
+- Auth: `POST /auth/demo-login {userId}` → JWT (secret from env). Role middleware; district officers act only in their own district.
+- Endpoints: `PUT/GET /courses/:id/rules`, `POST /batches`, `POST /batches/:id/candidates` (CSV text, every row validated with zod first; any error → 400 list of {row, field, message} and nothing saved; else replace candidates in one transaction), `POST /batches/:id/submit`, `GET /batches/:id`, `GET /queue`, `POST /batches/:id/decision` (2 different district officers via REQUIRED_DISTRICT_APPROVALS, then state; one transaction with SELECT … FOR UPDATE), `POST /batches/:id/candidates/:cid/override` (state).
+- Events (outbox, same transaction): rule.changed, batch.submitted, batch.returned, batch.rejected, batch.approved (batchId, courseId, ruleVersionId, approvedBy, qualifying candidates).
+- Seed on startup (idempotent): 2 courses with rule v1 (75%, 40 marks), centre-hyd-1, officer-hyd-1, officer-hyd-2, officer-wgl-1, state-1.
+- Tests (vitest, real Postgres, `workflow_test` DB): bad CSV saves nothing; rule v2 vs frozen v1; concurrent approvals move forward once; same officer twice → 409; other district → 403.
+
+## Conventions decided in Step 2
+
+- Batches and approvals have a `round` (+1 on every submit). The approvals unique key is (batchId, round, officerId, level), so after a return the same officers can approve again, and old approvals do not count.
+- Status checks and writes always happen after `lockBatch()` (SELECT … FOR UPDATE) inside the transaction. Never check status outside the lock.
+- Routes are thin (zod + role check); logic lives in `src/services/`. Throw `HttpError(status, msg)` for 4xx.
+- CSV `row` in errors = line number in the file (header is line 1). Empty numeric cells are errors, never 0.
+- `batch.approved` also carries `courseName` so the certificate service never needs to call the workflow service.
+- Extra endpoint `GET /courses` (any logged-in user) to find course ids; `GET /batches/:id` also returns the course and approvals.
+- Tests need the docker Postgres running (`docker compose up -d postgres`); `npm test -w services/workflow`.
+
 ## Conventions decided in Step 1
 
 - All packages are ESM (`"type": "module"`); TypeScript runs directly through `tsx`, `tsc` is only used for type checking (`npm run typecheck`).

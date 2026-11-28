@@ -41,6 +41,8 @@ services:
       DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/workflow
       REDIS_URL: redis://redis:6379
       LOG_LEVEL: info
+      JWT_SECRET: dev-only-secret-change-me-please # dev value; set a real secret outside local dev
+      REQUIRED_DISTRICT_APPROVALS: 2 # different district officers needed before state review
     ports:
       - "4001:4001"
     depends_on:

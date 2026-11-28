@@ -5,11 +5,11 @@ One line per item, in plain words. Update this file whenever you add, move or de
 ## Root
 
 - `CLAUDE.md` — the full project plan, coding rules and decisions; read this first.
-- `package.json` — makes the repo an npm workspace (shared package + 5 services) and holds the dev tools (TypeScript, tsx, type definitions).
+- `package.json` — makes the repo an npm workspace (shared package + 5 services) and holds the dev tools (TypeScript, tsx, drizzle-kit, vitest, type definitions).
 - `package-lock.json` — exact versions of every installed package, so Docker installs the same ones.
 - `tsconfig.base.json` — TypeScript settings every workspace inherits (strict, ESM, type-check only).
 - `docker-compose.yml` — starts Postgres, Redis and the 5 services with one command: `docker compose up --build`.
-- `.env.example` — the settings each service reads (port, database URL, Redis URL, log level), for running a service outside Docker.
+- `.env.example` — the settings services read (port, database URL, Redis URL, log level, JWT secret, approvals needed), for running a service outside Docker.
 - `.gitignore` — keeps `node_modules`, `.env` and build output out of git.
 - `.dockerignore` — keeps host `node_modules`, `.env` and git history out of Docker images.
 - `.gitattributes` — keeps LF line endings on every machine, since the files run inside Linux containers.
@@ -21,6 +21,7 @@ One line per item, in plain words. Update this file whenever you add, move or de
 ## docs/
 
 - `docs/EXPLAIN.md` — this file.
+- `docs/events.md` — the event catalogue: every event, who sends it, who listens, and what is inside.
 
 ## packages/shared/ — code every service imports as `@skillpass/shared`
 
@@ -29,30 +30,63 @@ One line per item, in plain words. Update this file whenever you add, move or de
 - `src/index.ts` — re-exports everything below, so services import from one place.
 - `src/context.ts` — remembers the current traceId while a request or event is being handled (AsyncLocalStorage).
 - `src/logger.ts` — creates the pino JSON logger; every line gets the service name and the current traceId.
-- `src/events.ts` — the event contract: envelope shape, the 4 event types and their data, and `createEvent()`.
+- `src/events.ts` — the event contract: envelope shape, every event type and its data, and `createEvent()`.
 - `src/tables.ts` — the `outbox` and `processed_events` tables every event-using service has in its own database.
 - `src/db.ts` — the `Db`/`Tx` types, so the helpers work with any service's Drizzle database or transaction.
-- `src/outbox.ts` — `addToOutbox()` saves an event in the business transaction; the relay publishes saved events to Redis.
+- `src/outbox.ts` — `addToOutbox()` saves an event in the business transaction; the relay publishes saved events to Redis (rows are kept).
 - `src/consumer.ts` — reads the stream with a consumer group, skips already-processed events, ACKs only after success, reclaims stuck messages.
 - `src/http.ts` — Express middleware: traceId per request + access log, 404 for unknown routes, one JSON error handler.
 
-## services/ — one folder per service, all with the same layout
+## services/ — one folder per service, all with the same basic layout
 
 Each service folder contains:
 
-- `package.json` — the service's name, scripts (`dev`, `start`, `typecheck`) and libraries.
+- `package.json` — the service's name, scripts (`dev`, `start`, `typecheck`, and `test`/`db:generate` where used) and libraries.
 - `tsconfig.json` — type-check settings for the service.
 - `Dockerfile` — builds the service image on node:20-alpine and runs `src/index.ts` with tsx.
-- `src/index.ts` — creates the Express app, adds the shared middleware and `GET /health`, starts listening.
+- `src/index.ts` — starts the service.
 - `src/logger.ts` — the service's logger (shared logger with the service name filled in).
-- `src/routes/` — HTTP endpoints (empty for now).
-- `src/services/` — business logic called by routes and event handlers (empty for now).
-- `src/db/` — Drizzle schema and migrations for the service's own database (empty for now).
+- `src/routes/` — HTTP endpoints. `src/services/` — business logic. `src/db/` — Drizzle schema and migrations.
 
 The services:
 
-- `services/workflow/` (port 4001, DB `workflow`) — courses, versioned qualifying rules, batches, candidates, approvals; publishes `batch.approved`.
-- `services/certificate/` (port 4002, DB `certificate`) — issues exactly one certificate per qualified candidate from `batch.approved`; cancel and replace.
-- `services/notification/` (port 4003, DB `notification`) — sends WhatsApp for `certificate.issued` with retry + backoff, falls back to SMS, logs every attempt.
-- `services/verification/` (port 4004, DB `verification`) — keeps its own copy of certificates from `certificate.*` events (+ Redis cache) for public and partner verification and signed partner webhooks.
-- `services/mock-providers/` (port 4005, no DB) — fake WhatsApp, SMS and partner webhook receiver with configurable failure rate and delay; has no `src/db/`.
+- `services/workflow/` (port 4001, DB `workflow`) — courses, versioned rules, batches, candidates, approvals. **Built in Step 2**, see below.
+- `services/certificate/` (port 4002, DB `certificate`) — will issue exactly one certificate per qualified candidate from `batch.approved`; cancel and replace. (Skeleton.)
+- `services/notification/` (port 4003, DB `notification`) — will send WhatsApp for `certificate.issued` with retry + backoff and SMS fallback. (Skeleton.)
+- `services/verification/` (port 4004, DB `verification`) — will keep its own copy of certificates for public/partner verification and signed webhooks. (Skeleton.)
+- `services/mock-providers/` (port 4005, no DB) — will fake WhatsApp, SMS and a partner webhook receiver. Has no `src/db/`. (Skeleton.)
+
+## services/workflow/ in detail
+
+- `drizzle.config.ts` — tells drizzle-kit where the schema is and where to write migrations (`npm run db:generate -w services/workflow`).
+- `vitest.config.ts` — test settings: real docker Postgres, separate `workflow_test` database, test-only env values.
+- `src/index.ts` — startup: run migrations, seed demo data, start the outbox relay, listen on port 4001.
+- `src/app.ts` — builds the Express app (middleware + routes) without starting it, so tests can start it too.
+- `src/config.ts` — reads and checks env vars with zod (port, DB, Redis, JWT secret, approvals needed); stops at startup if one is wrong.
+- `src/auth.ts` — JWT sign/verify, `requireRole()` middleware, and the rule "centre → own centre, district officer → own district, state → all".
+- `src/db/schema.ts` — the tables: users, courses, rule_versions, batches, candidates, approvals (+ the shared outbox).
+- `src/db/client.ts` — the Postgres connection pool and the Drizzle `db` object everything uses.
+- `src/db/migrate.ts` — applies new SQL migrations at startup.
+- `src/db/migrations/` — SQL generated by drizzle-kit from schema.ts (`0000_init.sql`) plus drizzle-kit's bookkeeping in `meta/`. Never edit one after it has run.
+- `src/db/seed.ts` — inserts the demo users, 2 courses and rule v1; safe to run twice; prints the demo user ids.
+- `src/routes/auth.ts` — `POST /auth/demo-login`: pick a demo user, get a JWT.
+- `src/routes/courses.ts` — `GET /courses`, `GET /courses/:id/rules`, `PUT /courses/:id/rules` (state; saves a new version).
+- `src/routes/batches.ts` — create batch, upload CSV, submit, read batch, officer queue, decisions, candidate override.
+- `src/services/csv.ts` — parses the candidates CSV and validates every row with zod; returns all rows or all errors `{row, field, message}`.
+- `src/services/rules.ts` — add/list rule versions, find the current one, judge a candidate ("attendance 62% < 75%").
+- `src/services/batches.ts` — `lockBatch()` (SELECT … FOR UPDATE), create, replace candidates, submit, batch details, queue.
+- `src/services/decisions.ts` — approve/reject/return in one locked transaction, the 2-officer rule, the state override.
+- `test/test-db.ts` — the address of the test database.
+- `test/global-setup.ts` — drops and re-creates the test database before each test run.
+- `test/workflow.test.ts` — the tests: bad CSV saves nothing, versioned rules, concurrent approvals, access rules, return, override.
+
+## How the workflow service works
+
+1. **Log in.** Each demo user calls `POST /auth/demo-login` and gets a token. The token says who they are, their role, and their district or centre.
+2. **Upload.** The centre creates a draft batch for a course, then uploads the candidates as a CSV. Every row is checked first. If even one row is wrong, the centre gets the full list of mistakes (line, column, message) and nothing is saved. If all rows are fine, the old candidate list is replaced by the new one in a single step.
+3. **Submit.** The centre submits. Every candidate is checked against the course's current rule version (for example "75% attendance and 40 marks"). Each candidate is marked qualified or not, with a reason like "attendance 62% < 75%". The rule version is frozen on the batch, so a later rule change never changes an already-submitted batch.
+4. **Two district approvals.** The batch appears in the queue of the officers of its district. Two *different* officers must approve before it moves on. Officers from another district get "403 Forbidden". Any officer can instead *return* the batch (the centre fixes it and resubmits, and approvals start again) or *reject* it (final). Both need a reason.
+5. **State approval.** The state user sees district-approved batches in their queue. They may still qualify a failing candidate by hand, with a reason. Their approval makes the batch `approved`.
+6. **`batch.approved` event.** In the same database transaction as the approval, an event with the list of qualified candidates is written to the outbox table. The relay then publishes it to Redis for the certificate service.
+
+Why two officers clicking at the same moment is safe: every change first locks the batch row (`SELECT … FOR UPDATE`). The second click waits until the first is saved, then sees the updated batch. So the batch moves forward exactly once, and there is never a duplicate `batch.approved`.

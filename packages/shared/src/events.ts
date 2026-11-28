@@ -6,21 +6,56 @@ import { getTraceId } from './context';
 /** The one Redis Stream that carries every SkillPass event. */
 export const EVENTS_STREAM = 'skillpass:events';
 
+// ---- Produced by the workflow service ----
+
+/** A state user saved a new rule version for a course (rules are never edited, only versioned). */
+export interface RuleChangedData {
+  courseId: string;
+  ruleVersionId: string;
+  version: number;
+  minAttendancePct: number;
+  minMarks: number;
+  requiresPractical: boolean;
+  changedBy: string;
+}
+
+/** A centre submitted a batch; every candidate was evaluated against the rule version frozen here. */
+export interface BatchSubmittedData {
+  batchId: string;
+  courseId: string;
+  centreId: string;
+  district: string;
+  ruleVersionId: string;
+  round: number; // 1 for the first submit, 2 after one return, ...
+  candidateCount: number;
+  qualifiedCount: number;
+}
+
+/** An officer returned (send back for fixes) or rejected (final) a batch. Used by both events. */
+export interface BatchDecisionData {
+  batchId: string;
+  level: 'district' | 'state';
+  decidedBy: string;
+  reason: string;
+}
+
 export interface QualifiedCandidate {
   candidateId: string;
   name: string;
   phone: string;
 }
 
-/** Workflow → certificate: a batch was approved; issue one certificate per qualified candidate. */
+/** Workflow → certificate: final state approval; issue one certificate per qualified candidate. */
 export interface BatchApprovedData {
   batchId: string;
   courseId: string;
-  courseName: string;
-  ruleVersion: number;
+  courseName: string; // so the certificate service never has to call the workflow service
+  ruleVersionId: string;
   approvedBy: string;
   qualifiedCandidates: QualifiedCandidate[];
 }
+
+// ---- Produced by the certificate service ----
 
 /** Certificate → notification + verification: a certificate now exists and is valid. */
 export interface CertificateIssuedData {
@@ -56,6 +91,10 @@ export interface CertificateReplacedData {
 
 /** Every event type and the shape of its `data`. Add new events here. */
 export interface EventDataMap {
+  'rule.changed': RuleChangedData;
+  'batch.submitted': BatchSubmittedData;
+  'batch.returned': BatchDecisionData;
+  'batch.rejected': BatchDecisionData;
   'batch.approved': BatchApprovedData;
   'certificate.issued': CertificateIssuedData;
   'certificate.cancelled': CertificateCancelledData;
