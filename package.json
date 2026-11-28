@@ -1,0 +1,24 @@
+{
+  "name": "skillpass",
+  "private": true,
+  "description": "SkillPass monorepo root: npm workspaces tie together the shared package and the five services.",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "up": "docker compose up --build -d",
+    "down": "docker compose down"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^20.19.0",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.0",
+    "typescript": "^5.9.3"
+  }
+}

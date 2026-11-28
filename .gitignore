@@ -1,0 +1,6 @@
+# Files git should never track: installed packages, local secrets and build output.
+# Copy .env.example to .env for local settings; .env itself stays on your machine.
+node_modules/
+.env
+dist/
+*.log

@@ -1,0 +1,104 @@
+# Starts the whole SkillPass platform with one command: `docker compose up --build`.
+# Postgres and Redis start first; the services wait until both report healthy.
+# Dev-only credentials (skillpass/skillpass). Reset all data with `docker compose down -v`.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: skillpass
+      POSTGRES_PASSWORD: skillpass
+    ports:
+      - "5433:5432" # host 5433, because 5432 is often taken by a locally installed Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # -h 127.0.0.1 (TCP) only succeeds after init.sql has finished and the real server is up
+      test: ["CMD-SHELL", "pg_isready -U skillpass -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"] # append-only file: stream data survives restarts
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  workflow:
+    build: { context: ., dockerfile: services/workflow/Dockerfile }
+    init: true # tiny init process so `docker compose stop` shuts Node down immediately
+    environment:
+      PORT: 4001
+      DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/workflow
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: info
+    ports:
+      - "4001:4001"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  certificate:
+    build: { context: ., dockerfile: services/certificate/Dockerfile }
+    init: true
+    environment:
+      PORT: 4002
+      DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/certificate
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: info
+    ports:
+      - "4002:4002"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  notification:
+    build: { context: ., dockerfile: services/notification/Dockerfile }
+    init: true
+    environment:
+      PORT: 4003
+      DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/notification
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: info
+    ports:
+      - "4003:4003"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  verification:
+    build: { context: ., dockerfile: services/verification/Dockerfile }
+    init: true
+    environment:
+      PORT: 4004
+      DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/verification
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: info
+    ports:
+      - "4004:4004"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  mock-providers:
+    # No database and no Redis: it only fakes outside providers, so it waits for nothing.
+    build: { context: ., dockerfile: services/mock-providers/Dockerfile }
+    init: true
+    environment:
+      PORT: 4005
+      LOG_LEVEL: info
+    ports:
+      - "4005:4005"
+
+volumes:
+  pgdata:
+  redisdata:

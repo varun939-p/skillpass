@@ -1,0 +1,5 @@
+// Type-check settings for the mock-providers service (inherits the repo-wide base config).
+{
+  "extends": "../../tsconfig.base.json",
+  "include": ["src"]
+}

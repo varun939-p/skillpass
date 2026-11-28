@@ -1,0 +1,16 @@
+{
+  "name": "@skillpass/workflow",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Workflow service (port 4001): courses, versioned qualifying rules, batches, candidates and approvals.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@skillpass/shared": "*",
+    "express": "^5.3.0"
+  }
+}

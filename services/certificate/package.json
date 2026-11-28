@@ -1,0 +1,16 @@
+{
+  "name": "@skillpass/certificate",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Certificate service (port 4002): turns batch.approved into exactly one certificate per qualified candidate; cancel and replace.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@skillpass/shared": "*",
+    "express": "^5.3.0"
+  }
+}

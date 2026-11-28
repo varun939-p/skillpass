@@ -1,0 +1,7 @@
+# Files Docker must not copy into images: host node_modules (wrong OS binaries),
+# local secrets, build output and git history. Images run their own `npm ci`.
+**/node_modules
+.env
+**/dist
+.git
+*.log
