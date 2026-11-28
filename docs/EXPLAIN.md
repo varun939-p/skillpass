@@ -4,6 +4,9 @@ One line per item, in plain words. Update this file whenever you add, move or de
 
 ## Root
 
+- `README.md` — requirements and decisions, architecture, technical choices, coverage of the required moments, AI usage, known limitations.
+- `SETUP.md` — how to run it, demo users and keys, tests, a copy-paste curl demo, failure experiments.
+- `DEPLOYMENT.md` — the plan for production load (hosting, scaling, failure handling, monitoring, cost estimate).
 - `CLAUDE.md` — the full project plan, coding rules and decisions; read this first.
 - `package.json` — makes the repo an npm workspace (shared package + 5 services) and holds the dev tools (TypeScript, tsx, drizzle-kit, vitest, type definitions).
 - `package-lock.json` — exact versions of every installed package, so Docker installs the same ones.
@@ -22,6 +25,7 @@ One line per item, in plain words. Update this file whenever you add, move or de
 
 - `docs/EXPLAIN.md` — this file.
 - `docs/events.md` — the event catalogue: every event, who sends it, who listens, and what is inside.
+- `docs/openapi.yaml` — OpenAPI 3.1 description of every HTTP endpoint and both webhooks, with examples.
 
 ## packages/shared/ — code every service imports as `@skillpass/shared`
 

@@ -1,0 +1,483 @@
+# SkillPass HTTP API (all services). Each path lists the server (port) of the service that serves it.
+# Events between services are not HTTP: see docs/events.md.
+openapi: 3.1.0
+info:
+  title: SkillPass API
+  version: 1.0.0
+  description: |
+    Certificate issuance and verification. Every response carries an `x-trace-id` header (send your own to
+    follow one request through all services). Errors are JSON: `{ "error": "...", "traceId": "..." }`;
+    invalid input gives 400 with `{ "error": "Invalid input", "issues": [...] }` (zod issues).
+    Event catalogue (Redis Streams): [docs/events.md](events.md).
+
+    **Verifying a partner webhook signature** (Node.js):
+    ```js
+    import { createHmac, timingSafeEqual } from 'node:crypto';
+    function isFromSkillPass(rawBody, headers, secret) {
+      const ts = headers['x-skillpass-timestamp'];
+      if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false; // reject old/replayed calls
+      const expected = createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');
+      const given = String(headers['x-skillpass-signature'] ?? '');
+      return given.length === expected.length && timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+    }
+    ```
+    Use the RAW request body (before JSON parsing), and ignore repeated `x-skillpass-event-id` values.
+
+tags:
+  - name: workflow
+    description: Port 4001. Login, courses and rules, batches, approvals.
+  - name: certificate
+    description: Port 4002. Certificates, cancel, name corrections, download.
+  - name: notification
+    description: Port 4003. Message tracing and provider delivery receipts.
+  - name: verification
+    description: Port 4004. Public verify and the partner bulk API.
+  - name: mock-providers
+    description: Port 4005. Fake WhatsApp/SMS providers and fake partner (demo and tests only).
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token from `POST /auth/demo-login` (workflow). Valid on every service (shared secret), 8h.
+    partnerApiKey:
+      type: apiKey
+      in: header
+      name: x-api-key
+    providerSecret:
+      type: apiKey
+      in: header
+      name: x-provider-secret
+      description: Shared secret between the providers and the notification service.
+  parameters:
+    batchId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    certNo:
+      name: certNo
+      in: path
+      required: true
+      schema: { type: string, pattern: '^SP-[A-Z2-7]{10}$', example: SP-7KQ2M6XA4B }
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          example: { error: Invalid input, issues: [{ path: [reason], message: A reason is required to reject or return a batch }], traceId: 4f0c… }
+    Unauthorized:
+      description: Missing or invalid token / key / secret
+      content:
+        application/json:
+          example: { error: Missing or invalid token. Log in with POST /auth/demo-login (workflow service), traceId: 4f0c… }
+    Forbidden:
+      description: Wrong role, or not your district / centre
+      content:
+        application/json:
+          example: { error: This batch belongs to another district, traceId: 4f0c… }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          example: { error: Batch not found, traceId: 4f0c… }
+    Conflict:
+      description: Not allowed in the current state (or already done)
+      content:
+        application/json:
+          example: { error: 'Batch is "approved", not waiting for a state decision', traceId: 4f0c… }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string }, traceId: { type: string } }
+    AuthUser:
+      type: object
+      properties:
+        id: { type: string, example: officer-hyd-1 }
+        name: { type: string }
+        role: { type: string, enum: [centre, district_officer, state] }
+        district: { type: [string, 'null'] }
+        centreId: { type: [string, 'null'] }
+    RuleVersion:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        courseId: { type: string, format: uuid }
+        version: { type: integer, example: 2 }
+        minAttendancePct: { type: integer, example: 75 }
+        minMarks: { type: integer, example: 50 }
+        requiresPractical: { type: boolean }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+    VerifyAnswer:
+      type: object
+      properties:
+        certNo: { type: string, example: SP-7KQ2M6XA4B }
+        status: { type: string, enum: [valid, cancelled, replaced, not_found] }
+        holderName: { type: [string, 'null'], example: Asha Rani }
+        courseName: { type: [string, 'null'], example: Welding Technician }
+        issuedAt: { type: [string, 'null'], format: date-time }
+        replacedBy: { type: [string, 'null'], description: New certificate number when status is replaced }
+    PartnerWebhook:
+      type: object
+      properties:
+        eventId: { type: string, format: uuid }
+        type: { type: string, enum: [certificate.revoked, certificate.replaced] }
+        certNo: { type: string }
+        status: { type: string, enum: [cancelled, replaced] }
+        replacedBy: { type: [string, 'null'] }
+        occurredAt: { type: string, format: date-time }
+
+paths:
+  # ---------------------------------------------------------------- workflow (4001)
+  /auth/demo-login:
+    servers: [{ url: http://localhost:4001 }]
+    post:
+      tags: [workflow]
+      summary: Log in as a seeded demo user (no password; demo only)
+      requestBody:
+        required: true
+        content: { application/json: { example: { userId: centre-hyd-1 } } }
+      responses:
+        '200':
+          description: Token and user
+          content: { application/json: { example: { token: eyJhbGciOi…, user: { id: centre-hyd-1, name: Hyderabad Centre Admin, role: centre, district: Hyderabad, centreId: HYD-C01 } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /courses:
+    servers: [{ url: http://localhost:4001 }]
+    get:
+      tags: [workflow]
+      summary: List courses (any logged-in user)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Courses, content: { application/json: { example: [{ id: 9f1c…, code: WELD-101, name: Welding Technician }] } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /courses/{id}/rules:
+    servers: [{ url: http://localhost:4001 }]
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      tags: [workflow]
+      summary: All rule versions of a course, oldest first (any logged-in user)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Versions, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/RuleVersion' } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [workflow]
+      summary: Save a NEW rule version n+1 (state only; old versions are never changed). Emits rule.changed.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { example: { minAttendancePct: 75, minMarks: 50, requiresPractical: false } } }
+      responses:
+        '201': { description: The new version, content: { application/json: { schema: { $ref: '#/components/schemas/RuleVersion' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /batches:
+    servers: [{ url: http://localhost:4001 }]
+    post:
+      tags: [workflow]
+      summary: Create a draft batch (centre only)
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { example: { courseId: 9f1c… } } } }
+      responses:
+        '201': { description: The batch, content: { application/json: { example: { id: 1c1b…, courseId: 9f1c…, centreId: HYD-C01, district: Hyderabad, status: draft, round: 0 } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /batches/{id}/candidates:
+    servers: [{ url: http://localhost:4001 }]
+    parameters: [{ $ref: '#/components/parameters/batchId' }]
+    post:
+      tags: [workflow]
+      summary: Replace the batch's candidates from CSV, all-or-nothing (centre, draft or returned batches only)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            example: |
+              name,phone,attendancePct,marks,practicalPassed
+              Asha Rani,9876543210,90,72,yes
+      responses:
+        '200': { description: All rows saved, content: { application/json: { example: { saved: 1 } } } }
+        '400':
+          description: Every problem in the file; nothing was saved. `row` is the line number (header = 1).
+          content: { application/json: { example: { error: CSV has errors. Nothing was saved., errors: [{ row: 3, field: phone, message: 'Must be 10-15 digits, optional leading +' }] } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /batches/{id}/submit:
+    servers: [{ url: http://localhost:4001 }]
+    parameters: [{ $ref: '#/components/parameters/batchId' }]
+    post:
+      tags: [workflow]
+      summary: Judge every candidate against the CURRENT rule version and freeze it on the batch (centre). Emits batch.submitted.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Summary, content: { application/json: { example: { batchId: 1c1b…, status: submitted, round: 1, ruleVersion: 1, candidateCount: 2, qualifiedCount: 1 } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /batches/{id}:
+    servers: [{ url: http://localhost:4001 }]
+    parameters: [{ $ref: '#/components/parameters/batchId' }]
+    get:
+      tags: [workflow]
+      summary: Batch with course, frozen rule version (null before submit), candidates and approvals
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: The batch, content: { application/json: { example: { id: 1c1b…, status: submitted, round: 1, ruleVersion: { version: 1, minAttendancePct: 75, minMarks: 40 }, candidates: [{ name: Ravi Kumar, qualified: false, reason: attendance 62% < 75% }], approvals: [] } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /queue:
+    servers: [{ url: http://localhost:4001 }]
+    get:
+      tags: [workflow]
+      summary: 'Batches waiting for me. District officer: submitted, own district, not yet decided by me. State: district_approved.'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Batches, content: { application/json: { example: [{ id: 1c1b…, status: submitted, round: 1, centreId: HYD-C01, district: Hyderabad, courseCode: WELD-101, courseName: Welding Technician }] } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /batches/{id}/decision:
+    servers: [{ url: http://localhost:4001 }]
+    parameters: [{ $ref: '#/components/parameters/batchId' }]
+    post:
+      tags: [workflow]
+      summary: Approve / reject / return (district officer of the batch's district, or state). Locked with SELECT … FOR UPDATE.
+      description: District needs REQUIRED_DISTRICT_APPROVALS (2) different officers; then one state approval → approved and batch.approved. Reject/return need a reason and emit batch.rejected / batch.returned.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { examples: { approve: { value: { decision: approve } }, return: { value: { decision: return, reason: Fix phone numbers } } } } } }
+      responses:
+        '200': { description: New status, content: { application/json: { example: { batchId: 1c1b…, decision: approve, level: district, status: district_approved } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Not waiting for this level, or "You have already decided on this batch"' }
+  /batches/{id}/candidates/{cid}/override:
+    servers: [{ url: http://localhost:4001 }]
+    parameters:
+      - { $ref: '#/components/parameters/batchId' }
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [workflow]
+      summary: Qualify a failing candidate by hand (state only, while the batch is under review)
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { example: { reason: 'Medical leave, verified' } } } }
+      responses:
+        '200': { description: The candidate, content: { application/json: { example: { qualified: true, overrideBy: state-1, overrideReason: 'Medical leave, verified' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ---------------------------------------------------------------- certificate (4002)
+  /certificates:
+    servers: [{ url: http://localhost:4002 }]
+    get:
+      tags: [certificate]
+      summary: List certificates, optionally of one batch (state only; no phone numbers)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: batchId, in: query, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Certificates, content: { application/json: { example: [{ certNo: SP-7KQ2M6XA4B, holderName: Asha Rani, courseName: Welding Technician, status: valid, replacedBy: null }] } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /certificates/{certNo}/cancel:
+    servers: [{ url: http://localhost:4002 }]
+    parameters: [{ $ref: '#/components/parameters/certNo' }]
+    post:
+      tags: [certificate]
+      summary: Cancel a valid certificate for good (state only). Emits certificate.revoked.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { example: { reason: Attendance records forged } } } }
+      responses:
+        '200': { description: Cancelled, content: { application/json: { example: { certNo: SP-7KQ2M6XA4B, status: cancelled } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /certificates/{certNo}/download:
+    servers: [{ url: http://localhost:4002 }]
+    parameters:
+      - { $ref: '#/components/parameters/certNo' }
+      - { name: token, in: query, required: true, schema: { type: string }, description: 'HMAC-SHA256(CERT_LINK_SECRET, certNo), base64url, from the holder''s link' }
+    get:
+      tags: [certificate]
+      summary: The holder's printable certificate (HTML with a QR code to the verify URL). The token is checked first.
+      responses:
+        '200': { description: HTML page, content: { text/html: {} } }
+        '403': { description: Wrong or missing token (reveals nothing about the certificate) }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /corrections:
+    servers: [{ url: http://localhost:4002 }]
+    post:
+      tags: [certificate]
+      summary: Holder asks for a name correction; the token from their link proves ownership (no login)
+      requestBody: { required: true, content: { application/json: { example: { certNo: SP-7KQ2M6XA4B, requestedName: Asha Rani Kumar, reason: Surname missing, token: O4tjOHfU… } } } }
+      responses:
+        '201': { description: Request saved, content: { application/json: { example: { id: 5e2a…, status: pending } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: Invalid token for this certificate }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Certificate is not valid (cancelled or replaced) }
+    get:
+      tags: [certificate]
+      summary: Pending corrections with the current and requested name (state only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Pending corrections }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /corrections/{id}/decision:
+    servers: [{ url: http://localhost:4002 }]
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [certificate]
+      summary: Approve or reject (state). Approve, in one transaction - old → replaced, new valid certificate, certificate.replaced + certificate.issued.
+      security: [{ bearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { examples: { approve: { value: { decision: approve } }, reject: { value: { decision: reject, reason: Name matches the records } } } } } }
+      responses:
+        '200': { description: Decision, content: { application/json: { example: { correctionId: 5e2a…, status: approved, oldCertNo: SP-7KQ2M6XA4B, newCertNo: SP-Q4ZJ2N7WBE } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ---------------------------------------------------------------- notification (4003)
+  /messages:
+    servers: [{ url: http://localhost:4003 }]
+    get:
+      tags: [notification]
+      summary: One certificate's message with every attempt and receipt; without certNo, the 50 newest messages (state only)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: certNo, in: query, schema: { type: string } }]
+      responses:
+        '200':
+          description: Messages
+          content: { application/json: { example: [{ certNo: SP-7KQ2M6XA4B, status: delivered, channel: sms, whatsappAttempts: 3, smsAttempts: 1, traceId: e2e-1, attempts: [{ channel: whatsapp, result: failed, error: HTTP 503 }, { channel: sms, result: accepted }, { channel: sms, result: delivered }] }] } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /messages/stuck:
+    servers: [{ url: http://localhost:4003 }]
+    get:
+      tags: [notification]
+      summary: Messages that failed on WhatsApp AND SMS (state only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Failed messages }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ---------------------------------------------------------------- verification (4004)
+  /verify/{certNo}:
+    servers: [{ url: http://localhost:4004 }]
+    parameters:
+      - name: certNo
+        in: path
+        required: true
+        schema: { type: string }
+        description: Case and surrounding spaces are ignored. A badly formed number simply gives not_found.
+    get:
+      tags: [verification]
+      summary: Public check, no login. Always 200 with a status. Cached 60s; answers from Postgres if Redis is down.
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerifyAnswer' }
+              examples:
+                valid: { value: { certNo: SP-7KQ2M6XA4B, status: valid, holderName: Asha Rani, courseName: Welding Technician, issuedAt: '2026-11-28T07:18:18.585Z', replacedBy: null } }
+                replaced: { value: { certNo: SP-7KQ2M6XA4B, status: replaced, holderName: Asha Rani, courseName: Welding Technician, issuedAt: '2026-11-28T07:18:18.585Z', replacedBy: SP-Q4ZJ2N7WBE } }
+                notFound: { value: { certNo: SP-AAAAAAAAAA, status: not_found, holderName: null, courseName: null, issuedAt: null, replacedBy: null } }
+  /partner/verify:
+    servers: [{ url: http://localhost:4004 }]
+    post:
+      tags: [verification]
+      summary: Bulk check for partners (1 to 1000 numbers per request, one answer per number, in order)
+      description: |
+        Rate limit per API key: certificate NUMBERS per minute (fixed 1-minute window; demo keys 5000 and 100).
+        A refused request does not use up the quota. Checked numbers are recorded: if one is later cancelled or
+        replaced, the partner gets a signed webhook (see `webhooks` below).
+      security: [{ partnerApiKey: [] }]
+      requestBody: { required: true, content: { application/json: { example: { certNos: [SP-7KQ2M6XA4B, SP-AAAAAAAAAA] } } } }
+      responses:
+        '200': { description: Answers, content: { application/json: { example: { results: [{ certNo: SP-7KQ2M6XA4B, status: valid, holderName: Asha Rani, courseName: Welding Technician, issuedAt: '2026-11-28T07:18:18.585Z', replacedBy: null }, { certNo: SP-AAAAAAAAAA, status: not_found, holderName: null, courseName: null, issuedAt: null, replacedBy: null }] } } } }
+        '400': { description: 'Empty list or more than 1000 numbers' }
+        '401': { description: Missing or invalid x-api-key }
+        '429':
+          description: Over the per-minute limit
+          headers: { Retry-After: { schema: { type: integer }, description: Seconds until the next minute window } }
+          content: { application/json: { example: { error: Rate limit is 100 certificate numbers per minute } } }
+
+  # ---------------------------------------------------------------- mock-providers (4005) - demo/test only
+  /whatsapp/send:
+    servers: [{ url: http://localhost:4005 }]
+    post:
+      tags: [mock-providers]
+      summary: Fake WhatsApp send (same contract for /sms/send). A repeated idempotencyKey returns the ORIGINAL message and its current status.
+      requestBody: { required: true, content: { application/json: { example: { to: '9876543210', text: Hello…, idempotencyKey: 'SP-7KQ2M6XA4B:whatsapp' } } } }
+      responses:
+        '200': { description: Accepted (may arrive after the caller's 3s timeout), content: { application/json: { example: { providerMessageId: wa_3f9c1a2b4d5e, status: accepted } } } }
+        '500': { description: Refused (simulated, WHATSAPP_FAIL_RATE) }
+        '503': { description: Provider switched offline }
+  /sms/send:
+    servers: [{ url: http://localhost:4005 }]
+    post:
+      tags: [mock-providers]
+      summary: Fake SMS send (same contract as /whatsapp/send)
+      responses: { '200': { description: Accepted }, '500': { description: Refused }, '503': { description: Offline } }
+  /admin/whatsapp/offline:
+    servers: [{ url: http://localhost:4005 }]
+    post:
+      tags: [mock-providers]
+      summary: Switch WhatsApp off/on (same for /admin/sms/offline)
+      requestBody: { required: true, content: { application/json: { example: { offline: true } } } }
+      responses: { '200': { description: New state } }
+  /admin/sent:
+    servers: [{ url: http://localhost:4005 }]
+    get:
+      tags: [mock-providers]
+      summary: Every message that reached a phone
+      responses: { '200': { description: Delivered messages } }
+
+webhooks:
+  certificateChanged:
+    post:
+      summary: Sent by verification to each partner that checked a certificate before it was cancelled or replaced
+      description: |
+        Headers: `X-SkillPass-Event-Id` (dedupe on it), `X-SkillPass-Timestamp` (unix seconds of this attempt),
+        `X-SkillPass-Signature` = hex HMAC-SHA256(partner webhook secret, timestamp + "." + raw body).
+        Any 2xx = delivered; otherwise retried with backoff (2s, 4s, … max 15 min apart) for up to 24 hours.
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PartnerWebhook' }
+            example: { eventId: 9f1ca477-3c89-4138-8ba6-ea289afd9aa1, type: certificate.revoked, certNo: SP-7KQ2M6XA4B, status: cancelled, replacedBy: null, occurredAt: '2026-11-28T07:18:19.226Z' }
+      responses: { '200': { description: Received } }
+  deliveryReceipt:
+    post:
+      summary: Sent by a provider to notification `POST :4003/webhooks/delivery` (header x-provider-secret)
+      security: [{ providerSecret: [] }]
+      requestBody:
+        content: { application/json: { example: { providerMessageId: wa_3f9c1a2b4d5e, status: delivered } } }
+      responses:
+        '200': { description: 'Taken ({"outcome": "applied" or "ignored"})' }
+        '401': { description: Wrong secret }
+        '404': { description: Unknown providerMessageId (not saved yet) - the provider retries }
