@@ -57,6 +57,9 @@ export interface BatchApprovedData {
 
 // ---- Produced by the certificate service ----
 
+/** Every certificate number looks like "SP-7KQ2M6XA4B": "SP-" + 10 base32 characters (A-Z, 2-7). */
+export const CERT_NO_PATTERN = /^SP-[A-Z2-7]{10}$/;
+
 /** Certificate → notification + verification: a certificate now exists and is valid. */
 export interface CertificateIssuedData {
   certificateId: string;

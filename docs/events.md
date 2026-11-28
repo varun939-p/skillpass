@@ -25,7 +25,7 @@ and ACKs only after success. The TypeScript source of truth is `packages/shared/
 | `batch.returned` | workflow | none yet (audit trail) | batchId |
 | `batch.rejected` | workflow | none yet (audit trail) | batchId |
 | `batch.approved` | workflow | certificate | batchId |
-| `certificate.issued` | certificate | verification (notification: Step 4) | certificateId |
+| `certificate.issued` | certificate | verification; notification (Step 4) | certificateId |
 | `certificate.revoked` | certificate | verification | certificateId |
 | `certificate.replaced` | certificate | verification | certificateId of the OLD certificate |
 
@@ -83,3 +83,28 @@ The new certificate is announced by its own `certificate.issued` in the same tra
 ```json
 { "oldCertNo": "SP-7KQ2M6XA4B", "newCertNo": "SP-Q4ZJ2N7WBE", "reason": "Surname missing", "replacedAt": "ISO date" }
 ```
+
+## How verification handles certificate events
+
+- **Order does not matter.** `cancelled` and `replaced` are final: a late or repeated `certificate.issued` only fills in the
+  name/course/date and never makes the certificate valid again.
+- **Stored raw.** Every event goes into `event_log` (eventId UNIQUE) in the same transaction as the read-model update,
+  minus `phone` and `downloadUrl`. `npm run rebuild` replays this log.
+- **Cache.** After the transaction commits, the cached `/verify` answer for that number is deleted.
+
+## Partner webhooks (outside the stream)
+
+Sent by the verification service to every partner that checked a certificate before it was revoked or replaced.
+`POST <partner webhookUrl>` with these headers:
+
+| Header | Value |
+|---|---|
+| `X-SkillPass-Event-Id` | the eventId (use it to ignore duplicates) |
+| `X-SkillPass-Timestamp` | unix seconds when this attempt was sent |
+| `X-SkillPass-Signature` | hex HMAC-SHA256(partner secret, timestamp + "." + raw body) |
+
+```json
+{ "eventId": "uuid", "type": "certificate.revoked", "certNo": "SP-7KQ2M6XA4B",
+  "status": "cancelled", "replacedBy": null, "occurredAt": "ISO date" }
+```
+Any 2xx = delivered. Otherwise retried with backoff (2s, 4s, 8s, … max 15 min) for up to 24 hours.

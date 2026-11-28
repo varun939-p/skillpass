@@ -1,5 +1,6 @@
 // Type-check settings for the verification service (inherits the repo-wide base config).
+// Includes the tests and tool configs so they are type-checked too.
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src"]
+  "include": ["src", "test", "drizzle.config.ts", "vitest.config.ts"]
 }

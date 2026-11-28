@@ -6,6 +6,8 @@
 # Dev values only: set real secrets outside local development.
 x-demo-secrets:
   jwt-secret: &jwt-secret dev-only-secret-change-me-please # signs demo-login tokens (workflow + certificate)
+  acme-webhook-secret: &acme-webhook-secret dev-only-acme-webhook-secret # verification signs, mock partner checks
+  globex-webhook-secret: &globex-webhook-secret dev-only-globex-webhook-secret
 
 services:
   postgres:
@@ -92,8 +94,13 @@ services:
     environment:
       PORT: 4004
       DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/verification
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://redis:6379 # optional: only a cache + rate-limit counter; /verify works without it
       LOG_LEVEL: info
+      MOCK_PROVIDERS_URL: http://mock-providers:4005 # the demo partners' webhook receiver
+      ACME_API_KEY: demo-acme-api-key-0001 # demo partner keys, printed in the logs at startup
+      GLOBEX_API_KEY: demo-globex-api-key-0001
+      ACME_WEBHOOK_SECRET: *acme-webhook-secret
+      GLOBEX_WEBHOOK_SECRET: *globex-webhook-secret
     ports:
       - "4004:4004"
     depends_on:
@@ -107,6 +114,9 @@ services:
     environment:
       PORT: 4005
       LOG_LEVEL: info
+      ACME_WEBHOOK_SECRET: *acme-webhook-secret
+      GLOBEX_WEBHOOK_SECRET: *globex-webhook-secret
+      PARTNER_WEBHOOK_OFFLINE: "false" # "true" = the fake partner answers 503 (switch live: PUT /partner-webhook/online)
     ports:
       - "4005:4005"
 

@@ -46,9 +46,9 @@ No business logic in Step 1.
 - Seed on startup (idempotent): 2 courses with rule v1 (75%, 40 marks), centre-hyd-1, officer-hyd-1, officer-hyd-2, officer-wgl-1, state-1.
 - Tests (vitest, real Postgres, `workflow_test` DB): bad CSV saves nothing; rule v2 vs frozen v1; concurrent approvals move forward once; same officer twice → 409; other district → 403.
 
-### Step 3 — certificate service (DONE) + verification service
+### Step 3 — certificate service + verification service (DONE)
 - Certificate (4002): certificates (certNo "SP-" + 10 random base32; UNIQUE per batch+candidate; partial UNIQUE (courseId, phone) WHERE valid; phone = person identity), corrections. Consumer of batch.approved: one small transaction per candidate, INSERT … ON CONFLICT DO NOTHING + certificate.issued only when really inserted. Cancel (state) → certificate.revoked. Corrections: holder asks with token = HMAC(certNo); state approves → old replaced + new valid + certificate.replaced {oldCertNo, newCertNo} + certificate.issued, one transaction. Download page with QR to the verify URL; wrong token → 403.
-- Verification (4004): see Part B in the Step 3 brief (read model, event_log, partners, cache, partner bulk API, signed webhooks, rebuild).
+- Verification (4004): depends ONLY on its own Postgres (+ optional Redis cache). Read model `verifications` (no phone), `event_log` (raw events, same transaction), partners (sha256 API keys, seeded 2), partner_checks, webhook_deliveries. Consumer of certificate.issued/revoked/replaced (cancelled/replaced are final). `GET /verify/:certNo` (Redis 60s, Postgres fallback), `POST /partner/verify` (x-api-key, ≤1000, one query, per-key limit in Redis → 429 + Retry-After). Webhook worker: FOR UPDATE SKIP LOCKED, signed X-SkillPass-* headers, backoff up to 24h. `npm run rebuild` replays event_log. mock-providers: signed partner webhook receiver, switchable offline.
 
 ## Conventions decided in Step 3
 
@@ -61,6 +61,13 @@ No business logic in Step 1.
 - `startConsumer()` never blocks startup: it creates the consumer group inside its retry loop.
 - JWT checking lives in `packages/shared/src/auth.ts` (`createAuth(secret)`); every service uses the same JWT_SECRET (compose anchor `*jwt-secret`).
 - Test DBs are re-created with `recreateDatabase()` from `@skillpass/shared/testing`.
+- Verification: `applyEvent()` is the only writer of `verifications`; the rebuild replays event_log through it (it does NOT re-log events or re-queue webhooks). The rebuild runs in one transaction with `LOCK TABLE verifications IN EXCLUSIVE MODE` (readers see old rows until commit).
+- Verification uses two Redis clients: a fail-fast cache client (`createCacheClient`: no offline queue, 500ms timeout) and a normal one for the stream. HTTP starts before the consumer, so /verify works while Redis is down. The rate limit fails OPEN when Redis is down (logged).
+- `event_log` stores events without `phone` and `downloadUrl`. Partner checks are recorded only for well-formed, de-duplicated numbers.
+- Drizzle expands JS arrays in `sql` templates into a list; to send ONE array parameter use `${sql.param(list)}::text[]`.
+- `CERT_NO_PATTERN` lives in the shared events contract (verification must not import from the certificate service).
+- Webhook signature: hex HMAC-SHA256(secret, timestamp + "." + body), helpers in `packages/shared/src/webhook.ts`; receivers must read the RAW body (mount before `express.json()`).
+- Open observation: during the first ~15s after Redis disappears in Docker, a /verify request occasionally took 2–3.5s (2 of 6 trials; answers always correct). DNS lookups for the stopped `redis` host take ~3.2s in Docker. A UV_THREADPOOL_SIZE=16 experiment did not show a measurable difference, so nothing was changed. Next step if it matters: per-phase timing inside `verifyOne`.
 
 ## Conventions decided in Step 2
 

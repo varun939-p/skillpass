@@ -1,26 +1,42 @@
-// Entry point of the verification service: own read model of certificates for public and partner verification, plus signed partner webhooks.
-// Step 1 skeleton: shared middleware + GET /health. Routes are added in later steps.
-import express from 'express';
-import { errorHandler, notFoundHandler, traceMiddleware } from '@skillpass/shared';
+// Entry point of the verification service: its own read model of certificates, public + partner verification,
+// signed partner webhooks. It depends ONLY on its own Postgres (Redis is optional), so it keeps answering when
+// every other service is stopped. Startup: migrate, seed partners, accept HTTP, then start the background work.
+import { hostname } from 'node:os';
+import { Redis } from 'ioredis';
+import { startConsumer } from '@skillpass/shared';
+import { createApp } from './app';
+import { config } from './config';
+import { db } from './db/client';
+import { runMigrations } from './db/migrate';
+import { seedPartners } from './db/seed';
 import { logger } from './logger';
+import { createCacheClient } from './services/cache';
+import { createVerificationHandlers } from './services/read-model';
+import { startWebhookWorker } from './services/webhooks';
 
-const PORT = Number(process.env.PORT ?? 4004);
+await runMigrations();
+await seedPartners();
 
-const app = express();
-app.use(traceMiddleware(logger)); // first, so even body-parsing errors get a traceId
-app.use(express.json());
+// Two Redis clients: a fail-fast one for the cache and rate limit (never makes a request wait),
+// and a normal, patient one for reading the event stream.
+const cache = createCacheClient(config.REDIS_URL);
+const streamRedis = new Redis(config.REDIS_URL);
+streamRedis.on('error', (err) => logger.error({ err }, 'redis connection error (event stream)'));
 
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'verification' });
-});
-
-app.use(notFoundHandler);
-app.use(errorHandler(logger));
-
-app.listen(PORT, (err) => {
+createApp({ redis: cache }).listen(config.PORT, (err) => {
   if (err) {
     logger.fatal({ err }, 'could not start HTTP server');
     process.exit(1);
   }
-  logger.info({ port: PORT }, 'verification service listening');
+  logger.info({ port: config.PORT }, 'verification service listening');
 });
+
+startConsumer({
+  redis: streamRedis,
+  db,
+  group: 'verification',
+  consumer: hostname(),
+  logger,
+  handlers: createVerificationHandlers(cache),
+});
+startWebhookWorker();
