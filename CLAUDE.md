@@ -50,6 +50,23 @@ No business logic in Step 1.
 - Certificate (4002): certificates (certNo "SP-" + 10 random base32; UNIQUE per batch+candidate; partial UNIQUE (courseId, phone) WHERE valid; phone = person identity), corrections. Consumer of batch.approved: one small transaction per candidate, INSERT … ON CONFLICT DO NOTHING + certificate.issued only when really inserted. Cancel (state) → certificate.revoked. Corrections: holder asks with token = HMAC(certNo); state approves → old replaced + new valid + certificate.replaced {oldCertNo, newCertNo} + certificate.issued, one transaction. Download page with QR to the verify URL; wrong token → 403.
 - Verification (4004): depends ONLY on its own Postgres (+ optional Redis cache). Read model `verifications` (no phone), `event_log` (raw events, same transaction), partners (sha256 API keys, seeded 2), partner_checks, webhook_deliveries. Consumer of certificate.issued/revoked/replaced (cancelled/replaced are final). `GET /verify/:certNo` (Redis 60s, Postgres fallback), `POST /partner/verify` (x-api-key, ≤1000, one query, per-key limit in Redis → 429 + Retry-After). Webhook worker: FOR UPDATE SKIP LOCKED, signed X-SkillPass-* headers, backoff up to 24h. `npm run rebuild` replays event_log. mock-providers: signed partner webhook receiver, switchable offline.
 
+### Step 4 — notification service + realistic fake providers + verification circuit breaker (DONE)
+- mock-providers: `POST /whatsapp/send`, `POST /sms/send` {to, text, idempotencyKey} with env fail/timeout rates and delays; same key → same providerMessageId, nothing re-sent; late receipt (1-10s) to notification `POST /webhooks/delivery` with a shared-secret header; `POST /admin/whatsapp|sms/offline`; `GET /admin/sent`.
+- Notification (4003): messages (certNo UNIQUE, channel, status pending|sent|delivered|failed, attempts per channel, nextAttemptAt, providerMessageId, traceId) and message_attempts (full history). Consumer of certificate.issued only inserts a job. Delivery worker (FOR UPDATE SKIP LOCKED): WhatsApp with 3s timeout and key certNo:whatsapp, exponential backoff, after 3 WhatsApp failures → SMS (certNo:sms), after 5 SMS failures → failed ("stuck"). accepted → sent; receipt delivered → delivered; undelivered (WhatsApp) or no receipt in 60s → SMS. `GET /messages?certNo=`, `GET /messages/stuck` (state).
+- Verification: Redis circuit breaker (skip Redis 30s after an error).
+
+## Conventions decided in Step 4
+
+- A provider timeout means "maybe sent": a channel is never given up right after a timeout; the worker asks again with the same key (at most 3 extra tries). Only clear refusals count toward the 3 (WhatsApp) / 5 (SMS) limit.
+- A repeated idempotency key returns the ORIGINAL message with its current status (accepted/delivered/undelivered), so the worker can finish a message whose receipt it missed.
+- A receipt whose providerMessageId is not saved yet gets 404 (the provider retries). Receipts for older sends we gave up on are recorded in message_attempts ("late receipt … ignored") and change nothing.
+- "No receipt in 60s → fall back" can mean two messages on one phone if the WhatsApp receipt was only lost. Accepted trade-off (documented in EXPLAIN.md).
+- SMS "undelivered" → failed (a resend under the same key would return the same undelivered message).
+- message_attempts.created_at uses `clock_timestamp()` so attempts written in one transaction keep their order.
+- mock-providers exports `createProvidersApp(settings)` (`@skillpass/mock-providers/app`); notification tests run the real fake providers in-process with per-test settings.
+- Verification circuit breaker is per Redis client (WeakMap); deletes are always tried; after recovery all cached answers are cleared once (a delete may have been missed).
+- Provider fail rates in compose use `${NAME:-default}` so a demo can override them: `WHATSAPP_FAIL_RATE=0.5 docker compose up -d`.
+
 ## Conventions decided in Step 3
 
 - Event name is `certificate.revoked` (not cancelled); the certificate status is `cancelled`.
@@ -67,7 +84,7 @@ No business logic in Step 1.
 - Drizzle expands JS arrays in `sql` templates into a list; to send ONE array parameter use `${sql.param(list)}::text[]`.
 - `CERT_NO_PATTERN` lives in the shared events contract (verification must not import from the certificate service).
 - Webhook signature: hex HMAC-SHA256(secret, timestamp + "." + body), helpers in `packages/shared/src/webhook.ts`; receivers must read the RAW body (mount before `express.json()`).
-- Open observation: during the first ~15s after Redis disappears in Docker, a /verify request occasionally took 2–3.5s (2 of 6 trials; answers always correct). DNS lookups for the stopped `redis` host take ~3.2s in Docker. A UV_THREADPOOL_SIZE=16 experiment did not show a measurable difference, so nothing was changed. Next step if it matters: per-phase timing inside `verifyOne`.
+- Open observation: while Redis is down in Docker, a /verify request occasionally takes up to ~1s (Step 3: 2.3–3.5s in 2 of 6 trials; Step 4 with the circuit breaker: one 0.91s request in 160). Answers are always correct. The 0.91s one happened while the breaker was open (no Redis call at all), so the remaining stall is NOT Redis; suspects: Postgres connection setup or blocked log writes. Next step if it matters: per-phase timing inside `verifyOne`.
 
 ## Conventions decided in Step 2
 

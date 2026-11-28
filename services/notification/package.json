@@ -2,15 +2,24 @@
   "name": "@skillpass/notification",
   "version": "0.0.0",
   "private": true,
-  "description": "Notification service (port 4003): sends WhatsApp for certificate.issued (retry + backoff, SMS fallback) and records every attempt.",
+  "description": "Notification service (port 4003): tells each certificate holder by WhatsApp, with retries and SMS fallback, and records every attempt.",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
     "@skillpass/shared": "*",
-    "express": "^5.3.0"
+    "drizzle-orm": "^0.45.4",
+    "express": "^5.3.0",
+    "ioredis": "^5.11.1",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@skillpass/mock-providers": "*"
   }
 }

@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createEvent, isValidWebhookSignature, processEvent, WEBHOOK_HEADERS, type AnyEvent, type EventHandlers,
 } from '@skillpass/shared';
@@ -15,7 +15,9 @@ import { runMigrations } from '../src/db/migrate';
 import { eventLog, partners, verifications, webhookDeliveries } from '../src/db/schema';
 import { seedPartners } from '../src/db/seed';
 import { logger } from '../src/logger';
-import { clearAllCachedAnswers, createCacheClient } from '../src/services/cache';
+import {
+  BREAKER_OPEN_MS, clearAllCachedAnswers, createCacheClient, forgetCachedAnswer, readCachedAnswer,
+} from '../src/services/cache';
 import { createVerificationHandlers } from '../src/services/read-model';
 import { rebuildReadModel } from '../src/services/rebuild';
 import { deliverNextWebhook } from '../src/services/webhooks';
@@ -198,6 +200,39 @@ describe('cache', () => {
     deadServer.closeAllConnections();
     deadServer.close();
     deadRedis.disconnect();
+  });
+
+  it('circuit breaker: after a Redis error, Redis is skipped for 30s, then tried again (and stale answers cleared)', async () => {
+    // A fake Redis client that counts calls; it fails while `up` is false.
+    let up = false;
+    const calls = { get: 0, del: 0, scan: 0 };
+    const fakeRedis = {
+      get: async () => { calls.get++; if (!up) throw new Error('connect ECONNREFUSED'); return null; },
+      del: async () => { calls.del++; if (!up) throw new Error('connect ECONNREFUSED'); return 0; },
+      scan: async () => { calls.scan++; return ['0', []]; },
+    } as unknown as Redis;
+    vi.useFakeTimers({ toFake: ['Date'] }); // move the clock without really waiting 30s
+    try {
+      expect(await readCachedAnswer(fakeRedis, 'SP-AAAAAAAAAA')).toBeNull(); // error: the breaker opens
+      for (let i = 0; i < 5; i++) await readCachedAnswer(fakeRedis, 'SP-AAAAAAAAAA');
+      expect(calls.get).toBe(1); // the next 5 requests did not even try Redis
+
+      await forgetCachedAnswer(fakeRedis, 'SP-AAAAAAAAAA'); // deletes are always tried (and fail here)
+      expect(calls.del).toBe(1);
+
+      vi.setSystemTime(Date.now() + BREAKER_OPEN_MS - 1000);
+      await readCachedAnswer(fakeRedis, 'SP-AAAAAAAAAA');
+      expect(calls.get).toBe(1); // still within 30s: still skipped
+
+      up = true;
+      vi.setSystemTime(Date.now() + 2000);
+      await readCachedAnswer(fakeRedis, 'SP-AAAAAAAAAA');
+      expect(calls.get).toBe(2); // 30s passed: Redis is tried again, and it works
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(calls.scan).toBe(1); // recovery clears all cached answers once (a delete was missed)
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

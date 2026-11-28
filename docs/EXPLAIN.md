@@ -55,9 +55,9 @@ The services:
 
 - `services/workflow/` (port 4001, DB `workflow`) — courses, versioned rules, batches, candidates, approvals. **Built in Step 2**, see below.
 - `services/certificate/` (port 4002, DB `certificate`) — issues exactly one certificate per qualified candidate from `batch.approved`; cancel; name corrections. **Built in Step 3**, see below.
-- `services/notification/` (port 4003, DB `notification`) — will send WhatsApp for `certificate.issued` with retry + backoff and SMS fallback. (Skeleton.)
+- `services/notification/` (port 4003, DB `notification`) — tells each certificate holder by WhatsApp, with retries and SMS fallback, and records every attempt. **Built in Step 4**, see below.
 - `services/verification/` (port 4004, DB `verification`) — its own copy of certificates for public and partner verification, signed partner webhooks, rebuild. **Built in Step 3**, see below.
-- `services/mock-providers/` (port 4005, no DB) — fakes outside systems. Now: a partner webhook receiver; WhatsApp and SMS come in Step 4. Has no `src/db/`.
+- `services/mock-providers/` (port 4005, no DB) — fakes outside systems: unreliable WhatsApp and SMS providers with late delivery receipts, and a partner webhook receiver. Has no `src/db/`.
 
 ## services/workflow/ in detail
 
@@ -122,7 +122,7 @@ The services:
 - `src/routes/partner.ts` — `POST /partner/verify`: API key, up to 1000 numbers, rate limit, 401/400/429.
 - `src/services/read-model.ts` — `applyEvent()` turns certificate events into the read model (cancelled/replaced are final); the consumer handlers also log the event, queue partner webhooks, and clear the cache after commit.
 - `src/services/lookup.ts` — answers one number (cache, then Postgres) or many (one SQL query); not_found included.
-- `src/services/cache.ts` — the Redis cache (60s). Every function swallows Redis errors, so Redis being down never fails a request.
+- `src/services/cache.ts` — the Redis cache (60s). Every function swallows Redis errors, so Redis being down never fails a request. A circuit breaker skips Redis for 30s after an error; deletes are always tried, and after Redis recovers all cached answers are cleared once.
 - `src/services/partners.ts` — API-key hashing (sha256) and recording who checked which number.
 - `src/services/rate-limit.ts` — per-partner limit: certificate numbers per minute, counted in Redis.
 - `src/services/webhooks.ts` — the worker that sends signed webhooks, one locked row at a time, retrying with backoff for 24h.
@@ -133,9 +133,43 @@ The services:
 
 ## services/mock-providers/ in detail
 
-- `src/index.ts` — starts the fake providers; the webhook router is mounted before the JSON parser (it needs the raw body).
-- `src/config.ts` — port, the partners' webhook secrets (same values as verification), and whether the partner starts offline.
+- `src/index.ts` — starts the fake providers with settings from env.
+- `src/app.ts` — builds the app from a settings object (the notification tests start their own copy); the partner webhook router is mounted before the JSON parser (it needs the raw body).
+- `src/settings.ts` — the knobs: fail rates, timeout rate, delays, receipt delays, offline switches, secrets.
+- `src/config.ts` — reads those knobs from env (WHATSAPP_FAIL_RATE, SMS_FAIL_RATE, TIMEOUT_RATE, ...) and the shared secrets.
+- `src/routes/messaging.ts` — `POST /whatsapp/send`, `POST /sms/send` (may fail, be slow, or accept but answer too late), `POST /admin/whatsapp|sms/offline`, `GET /admin/sent` (what reached phones).
+- `src/services/fake-messaging.ts` — the fake providers' memory: idempotency keys (a repeated key returns the ORIGINAL message and its status), and the late delivery receipt sent to notification 1-10s later (retried until notification answers 2xx).
 - `src/routes/partner-webhook.ts` — the fake partner: checks the signature, logs and keeps received webhooks (`GET /partner-webhook/received`), can be switched offline (`PUT /partner-webhook/online {"online": false}`).
+
+## services/notification/ in detail
+
+- `drizzle.config.ts` — tells drizzle-kit where the schema is and where to write migrations.
+- `vitest.config.ts` — test settings: real docker Postgres (`notification_test`), shortened timings (300ms provider timeout, 20ms backoff).
+- `src/index.ts` — startup: migrate, accept HTTP (receipts), start the `certificate.issued` consumer and the delivery worker.
+- `src/app.ts` — builds the Express app without starting it.
+- `src/config.ts` — env vars: DB, Redis, JWT secret, providers URL, receipt secret, timeouts, backoff, worker concurrency.
+- `src/auth.ts` — the shared JWT check bound to our JWT_SECRET (the state office's token).
+- `src/db/schema.ts` — tables: messages (one job per certificate) and message_attempts (every try and receipt), plus processed_events.
+- `src/db/client.ts`, `src/db/migrate.ts`, `src/db/migrations/` — database pool, migrations at startup, generated SQL.
+- `src/services/messages.ts` — the `certificate.issued` handler (only QUEUES a job, never calls a provider) and the tracing queries.
+- `src/services/delivery.ts` — the delivery worker: picks due messages (FOR UPDATE SKIP LOCKED), WhatsApp then SMS, backoff, "a timeout means maybe sent", gives up on missing receipts.
+- `src/services/providers.ts` — calls a provider with a 3s timeout; returns accepted / failed / timeout as data, never throws.
+- `src/services/message-status.ts` — the status changes shared by worker and receipts: record attempt, switch to SMS, mark failed, apply a delivery result.
+- `src/services/receipts.ts` — matches a delivery receipt to its message; unknown-yet receipts get 404 so the provider retries.
+- `src/routes/webhooks.ts` — `POST /webhooks/delivery` (provider receipts, shared-secret header).
+- `src/routes/messages.ts` — `GET /messages?certNo=` (full history) and `GET /messages/stuck` (state office).
+- `test/test-db.ts`, `test/global-setup.ts` — the test database's address, re-created before each run.
+- `test/notification.test.ts` — 75 messages with 50% WhatsApp failures + timeouts, WhatsApp offline, duplicates, timeout-but-accepted, crashes, receipts, stuck messages.
+
+## How a message reaches the phone
+
+1. **A certificate is issued.** The notification service reads `certificate.issued` from Redis and only writes a *job* row: one per certificate (the certificate number is unique), so a repeated event changes nothing. It never calls WhatsApp here, so a slow provider can never hold up other events.
+2. **The delivery worker sends it.** A background loop picks jobs that are due. Each job is locked while it is handled, so several workers never send the same one. It calls WhatsApp and waits at most 3 seconds.
+3. **Every send has an idempotency key** (`certNo:whatsapp`). If WhatsApp was slow and we gave up, we simply ask again with the same key: WhatsApp answers with the message it already has, instead of sending a second one.
+4. **Retries, then SMS.** If WhatsApp refuses, we wait (1s, 2s, 4s, ...) and try again. After 3 clear refusals we switch to SMS (`certNo:sms`). A timeout is a "maybe", so we never switch right after one: we ask once more first. After 5 SMS refusals the message is marked failed and shows up for the state office at `GET /messages/stuck`.
+5. **"Accepted" is not "delivered".** WhatsApp sends a delivery receipt a few seconds later to `POST /webhooks/delivery`. "Delivered" finishes the job. "Undelivered" on WhatsApp means: try SMS. No receipt within 60 seconds counts as a failure and also falls back to SMS. In that last case the phone may get the message twice, if the WhatsApp receipt was only lost or late. That is the price of not leaving anyone without their certificate.
+6. **Everything is written down.** Every try and every receipt is a row in `message_attempts`, and every log line carries the traceId of the approval that created the certificate. `GET /messages?certNo=…` shows the whole story of one message.
+7. **If the notification service is down,** the events simply wait in Redis. When it starts again, it picks them up and sends the messages.
 
 ## How a certificate flows
 

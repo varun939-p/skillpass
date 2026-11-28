@@ -25,7 +25,7 @@ and ACKs only after success. The TypeScript source of truth is `packages/shared/
 | `batch.returned` | workflow | none yet (audit trail) | batchId |
 | `batch.rejected` | workflow | none yet (audit trail) | batchId |
 | `batch.approved` | workflow | certificate | batchId |
-| `certificate.issued` | certificate | verification; notification (Step 4) | certificateId |
+| `certificate.issued` | certificate | verification, notification | certificateId |
 | `certificate.revoked` | certificate | verification | certificateId |
 | `certificate.replaced` | certificate | verification | certificateId of the OLD certificate |
 
@@ -83,6 +83,29 @@ The new certificate is announced by its own `certificate.issued` in the same tra
 ```json
 { "oldCertNo": "SP-7KQ2M6XA4B", "newCertNo": "SP-Q4ZJ2N7WBE", "reason": "Surname missing", "replacedAt": "ISO date" }
 ```
+
+## How notification handles certificate.issued
+
+- Writes one message job per certificate (`messages.cert_no` is UNIQUE, `ON CONFLICT DO NOTHING`) with the event's
+  traceId, and nothing else. The delivery worker does the sending later, so providers never slow down the stream.
+
+## Provider calls and delivery receipts (outside the stream)
+
+The notification service calls the (fake) providers; they answer, and later send a receipt back.
+
+`POST /whatsapp/send` or `POST /sms/send` (header `x-trace-id` = the message's traceId)
+```json
+{ "to": "9876543210", "text": "Hello Asha Rani, your SkillPass certificate …", "idempotencyKey": "SP-7KQ2M6XA4B:whatsapp" }
+```
+Answer `200 { "providerMessageId": "wa_3f9c…", "status": "accepted" }`; 500 = refused; 503 = provider offline;
+no answer within 3s = timeout (maybe accepted). A repeated `idempotencyKey` returns the ORIGINAL message and its
+current status (`accepted` / `delivered` / `undelivered`) and sends nothing new.
+
+Delivery receipt, 1–10 s later: `POST /webhooks/delivery` on notification (header `x-provider-secret`)
+```json
+{ "providerMessageId": "wa_3f9c…", "status": "delivered" }
+```
+`200` = taken; `404` = unknown (yet), so the provider retries; `401` = wrong secret.
 
 ## How verification handles certificate events
 

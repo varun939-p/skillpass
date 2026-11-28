@@ -5,7 +5,8 @@
 # Demo secrets, written once and reused with YAML anchors (&name / *name) so the copies can never differ.
 # Dev values only: set real secrets outside local development.
 x-demo-secrets:
-  jwt-secret: &jwt-secret dev-only-secret-change-me-please # signs demo-login tokens (workflow + certificate)
+  jwt-secret: &jwt-secret dev-only-secret-change-me-please # signs demo-login tokens (all services check them)
+  provider-webhook-secret: &provider-webhook-secret dev-only-provider-receipt-secret # fake providers → notification
   acme-webhook-secret: &acme-webhook-secret dev-only-acme-webhook-secret # verification signs, mock partner checks
   globex-webhook-secret: &globex-webhook-secret dev-only-globex-webhook-secret
 
@@ -82,6 +83,9 @@ services:
       DATABASE_URL: postgres://skillpass:skillpass@postgres:5432/notification
       REDIS_URL: redis://redis:6379
       LOG_LEVEL: info
+      JWT_SECRET: *jwt-secret # the state office's token works for GET /messages
+      PROVIDERS_URL: http://mock-providers:4005 # the (fake) WhatsApp and SMS providers
+      PROVIDER_WEBHOOK_SECRET: *provider-webhook-secret # delivery receipts must carry it
     ports:
       - "4003:4003"
     depends_on:
@@ -117,6 +121,13 @@ services:
       ACME_WEBHOOK_SECRET: *acme-webhook-secret
       GLOBEX_WEBHOOK_SECRET: *globex-webhook-secret
       PARTNER_WEBHOOK_OFFLINE: "false" # "true" = the fake partner answers 503 (switch live: PUT /partner-webhook/online)
+      # Unreliable on purpose. ${NAME:-x} = use the shell's NAME if set, else x, e.g.:
+      #   WHATSAPP_FAIL_RATE=0.5 docker compose up -d mock-providers
+      WHATSAPP_FAIL_RATE: ${WHATSAPP_FAIL_RATE:-0.3}
+      SMS_FAIL_RATE: ${SMS_FAIL_RATE:-0.1}
+      TIMEOUT_RATE: ${TIMEOUT_RATE:-0.1} # accepted, but answered after 5s (notification gives up after 3s)
+      NOTIFICATION_WEBHOOK_URL: http://notification:4003/webhooks/delivery # where delivery receipts go
+      PROVIDER_WEBHOOK_SECRET: *provider-webhook-secret
     ports:
       - "4005:4005"
 

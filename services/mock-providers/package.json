@@ -2,8 +2,11 @@
   "name": "@skillpass/mock-providers",
   "version": "0.0.0",
   "private": true,
-  "description": "Mock providers service (port 4005): fake WhatsApp, SMS and partner webhook receiver with configurable failure rate and delay.",
+  "description": "Mock providers service (port 4005): unreliable fake WhatsApp and SMS providers with late delivery receipts, and a fake partner webhook receiver.",
   "type": "module",
+  "exports": {
+    "./app": "./src/app.ts"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
