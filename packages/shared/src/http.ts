@@ -33,6 +33,21 @@ export function traceMiddleware(logger: Logger): RequestHandler {
   };
 }
 
+/** Lets the browser frontend (served from another origin, e.g. http://localhost:5173) call this service. */
+export function corsMiddleware(allowedOrigin: string): RequestHandler {
+  return (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, x-trace-id');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'x-trace-id');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end(); // the browser's "may I?" pre-flight request: yes
+      return;
+    }
+    next();
+  };
+}
+
 export const notFoundHandler: RequestHandler = (req, res) => {
   res.status(404).json({ error: `Route not found: ${req.method} ${req.path}`, traceId: getTraceId() });
 };

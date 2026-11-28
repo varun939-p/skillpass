@@ -9,7 +9,7 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'), // same secret as workflow
   CERT_LINK_SECRET: z.string().min(16, 'CERT_LINK_SECRET must be at least 16 characters'), // signs holder links
   PUBLIC_CERTIFICATE_URL: z.url().default('http://localhost:4002'), // base of the download links we send out
-  PUBLIC_VERIFY_URL: z.url().default('http://localhost:4004'), // base of the verify link in the QR code
+  PUBLIC_VERIFY_URL: z.url().default('http://localhost:5173'), // the frontend's verify page, linked from the QR code
 });
 
 export const config = envSchema.parse(process.env);

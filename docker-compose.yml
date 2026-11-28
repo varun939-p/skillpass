@@ -68,7 +68,7 @@ services:
       JWT_SECRET: *jwt-secret # same secret as workflow, so workflow's tokens work here
       CERT_LINK_SECRET: dev-only-link-secret-change-me # signs the token in each holder's personal link
       PUBLIC_CERTIFICATE_URL: http://localhost:4002 # download links are opened from the host browser
-      PUBLIC_VERIFY_URL: http://localhost:4004 # the QR code points here
+      PUBLIC_VERIFY_URL: http://localhost:5173 # the QR code opens the frontend's verify page
     ports:
       - "4002:4002"
     depends_on:
@@ -130,6 +130,13 @@ services:
       PROVIDER_WEBHOOK_SECRET: *provider-webhook-secret
     ports:
       - "4005:4005"
+
+  frontend:
+    # Runs in your browser and calls workflow, certificate and verification on localhost (CORS allows :5173).
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    init: true
+    ports:
+      - "5173:5173"
 
 volumes:
   pgdata:

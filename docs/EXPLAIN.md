@@ -39,7 +39,7 @@ One line per item, in plain words. Update this file whenever you add, move or de
 - `src/db.ts` — the `Db`/`Tx` types, so the helpers work with any service's Drizzle database or transaction.
 - `src/outbox.ts` — `addToOutbox()` saves an event in the business transaction; the relay publishes saved events to Redis (rows are kept).
 - `src/consumer.ts` — `processEvent()` handles one event exactly once (processed_events + handler in one transaction, optional after-commit step); `startConsumer()` reads the stream with a consumer group, ACKs only after success, reclaims stuck messages.
-- `src/http.ts` — Express middleware: traceId per request + access log, 404 for unknown routes, one JSON error handler.
+- `src/http.ts` — Express middleware: CORS for the browser frontend, traceId per request + access log, 404 for unknown routes, one JSON error handler.
 - `src/auth.ts` — demo-login JWTs: `createAuth(secret)` gives `signToken`/`requireRole`; every service uses the same secret, so one token works everywhere.
 - `src/webhook.ts` — signs partner webhooks (HMAC-SHA256 of timestamp + "." + body) and checks such a signature.
 - `src/testing.ts` — test-only (`@skillpass/shared/testing`): drops and re-creates a test database.
@@ -164,6 +164,20 @@ The services:
 - `src/routes/messages.ts` — `GET /messages?certNo=` (full history) and `GET /messages/stuck` (state office).
 - `test/test-db.ts`, `test/global-setup.ts` — the test database's address, re-created before each run.
 - `test/notification.test.ts` — 75 messages with 50% WhatsApp failures + timeouts, WhatsApp offline, duplicates, timeout-but-accepted, crashes, receipts, stuck messages.
+
+## frontend/ — Vite + React (port 5173)
+
+- `package.json` — React, Vite and the scripts (`dev`, `build`, `typecheck`). Part of the npm workspace.
+- `Dockerfile` — runs the Vite dev server in a container (simple for a demo; production would serve built files).
+- `index.html` — the one HTML page, with the small stylesheet.
+- `vite.config.ts` — React support; unknown paths serve index.html, so `/verify/SP-…` (the QR code link) opens directly.
+- `tsconfig.json` — browser type-check settings (DOM, JSX).
+- `src/main.tsx` — starts React and picks the page from the URL (no router library for two pages).
+- `src/api.ts` — the service addresses (localhost ports) and a fetch helper that sends the token and shows errors.
+- `src/VerifyPage.tsx` — public page: enter a number, see valid / cancelled / replaced (link to the new one) / not found.
+- `src/DemoConsole.tsx` — pick a demo user; centre: create batch + CSV + submit; officers/state: queue with Approve / Return; state: certificates with Cancel.
+
+The certificate's QR code now points to the frontend's verify page (`PUBLIC_VERIFY_URL=http://localhost:5173`).
 
 ## How a message reaches the phone
 

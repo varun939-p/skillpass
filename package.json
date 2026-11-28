@@ -4,7 +4,8 @@
   "description": "SkillPass monorepo root: npm workspaces tie together the shared package and the five services.",
   "workspaces": [
     "packages/*",
-    "services/*"
+    "services/*",
+    "frontend"
   ],
   "engines": {
     "node": ">=20"
